@@ -7,31 +7,60 @@ const MARGIN = { top: 16, right: 16, bottom: 28, left: 44 };
 const PLOT_W = WIDTH - MARGIN.left - MARGIN.right;
 const PLOT_H = HEIGHT - MARGIN.top - MARGIN.bottom;
 
-function niceTicks(max) {
-  if (max <= 0) return [0, 0, 0, 0, 0];
-  const step = max / 4;
-  return [0, 1, 2, 3, 4].map((i) => step * i);
+// "Nice" round step for axis ticks (D3-style): snap a rough spacing to
+// 1/2/5 x a power of ten so labels read as clean numbers.
+function niceStep(roughStep) {
+  if (!(roughStep > 0)) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const residual = roughStep / magnitude;
+  const niceResidual = residual > 5 ? 10 : residual > 2 ? 5 : residual > 1 ? 2 : 1;
+  return niceResidual * magnitude;
+}
+
+// The y-axis is zoomed to the data's own range rather than anchored at 0 —
+// occupancy and rent both live in a narrow band (e.g. 88-100%), and a
+// zero-anchored axis flattens the trend into an unreadable sliver. This is a
+// line chart read for shape/change over time, not a bar read for magnitude,
+// so a non-zero baseline doesn't mislead here the way it would on a bar chart.
+function computeNiceDomain(min, max, { hardMin, hardMax, degeneratePad }) {
+  if (min === max) { min -= degeneratePad; max += degeneratePad; }
+  const rawRange = max - min;
+  const pad = rawRange * 0.15;
+  const paddedMin = min - pad;
+  const paddedMax = max + pad;
+  const step = niceStep((paddedMax - paddedMin) / 4);
+  let niceMin = Math.floor(paddedMin / step) * step;
+  let niceMax = Math.ceil(paddedMax / step) * step;
+  if (hardMin != null) niceMin = Math.max(niceMin, Math.floor(hardMin / step) * step);
+  if (hardMax != null) niceMax = Math.min(niceMax, Math.ceil(hardMax / step) * step);
+  const ticks = [];
+  for (let t = niceMin; t <= niceMax + step / 2; t += step) ticks.push(Math.min(t, niceMax));
+  return { min: niceMin, max: niceMax, ticks };
 }
 
 export default function TrendChart({ series, properties, colorMap, metric, onMetricChange }) {
   const [hoverIndex, setHoverIndex] = useState(null);
   const [showTable, setShowTable] = useState(false);
 
-  const yMax = useMemo(() => {
-    if (metric === 'occupancy') return 1;
-    let max = 0;
+  const { min: yMin, max: yMax, ticks } = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
     for (const point of series) {
       for (const p of properties) {
-        const v = point[p.id]?.avgRent;
-        if (v != null && v > max) max = v;
+        const v = metric === 'occupancy' ? point[p.id]?.occupancyPct : point[p.id]?.avgRent;
+        if (v == null) continue;
+        if (v < min) min = v;
+        if (v > max) max = v;
       }
     }
-    return Math.ceil((max * 1.1) / 100) * 100;
+    if (!Number.isFinite(min)) { min = 0; max = metric === 'occupancy' ? 1 : 1000; }
+    return metric === 'occupancy'
+      ? computeNiceDomain(min, max, { hardMin: 0, hardMax: 1, degeneratePad: 0.05 })
+      : computeNiceDomain(min, max, { hardMin: 0, degeneratePad: 100 });
   }, [series, properties, metric]);
 
-  const ticks = niceTicks(yMax);
   const xFor = (i) => MARGIN.left + (i / (series.length - 1)) * PLOT_W;
-  const yFor = (v) => MARGIN.top + PLOT_H - (v / yMax) * PLOT_H;
+  const yFor = (v) => MARGIN.top + PLOT_H - ((v - yMin) / (yMax - yMin)) * PLOT_H;
 
   const linePaths = useMemo(() => properties.map((p) => {
     const d = series.map((point, i) => {
@@ -109,7 +138,7 @@ export default function TrendChart({ series, properties, colorMap, metric, onMet
                   className="trend-chart__grid"
                 />
                 <text x={MARGIN.left - 8} y={yFor(t)} className="trend-chart__tick" textAnchor="end" dy="0.32em">
-                  {metric === 'occupancy' ? `${Math.round((t / yMax) * 100)}%` : `$${Math.round(t)}`}
+                  {metric === 'occupancy' ? `${Math.round(t * 100)}%` : `$${Math.round(t).toLocaleString()}`}
                 </text>
               </g>
             ))}
